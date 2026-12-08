@@ -1,0 +1,426 @@
+---
+title: "Food Service Procurement Analytics Case Study"
+subtitle: "A six-phase data analysis project"
+author: "Gregory Murdoch"
+date: today
+format:
+  html:
+    toc: true
+    toc-depth: 3
+    number-sections: true
+    code-fold: true
+    embed-resources: true
+execute:
+  echo: true
+  warning: false
+  message: false
+---
+
+# Project overview
+
+## Business scenario
+
+A food-service organization wants to improve procurement performance across purchasing, supplier delivery, inventory availability, waste, and product quality. The supplied data package contains purchase-order lines, product and supplier reference data, weekly inventory demand, quality incidents, and prepared summary tables.
+
+This case study follows the six phases of the Google Data Analytics process: **Ask, Prepare, Process, Analyze, Share, and Act**. The analysis uses the supplied CSV files; it does not invent additional transactions or assume that the organization has a particular savings target.
+
+## Business objectives
+
+- Understand procurement spend and price variance by category.
+- Assess supplier delivery reliability using on-time, in-full, and OTIF measures.
+- Identify inventory categories with waste and stockout exposure.
+- Quantify reported quality incidents and estimated losses.
+- Use the provided ABC and reorder recommendations to prioritize inventory controls.
+
+## Data files
+
+The `data/` folder contains 12 CSV files. The core transactional files are `purchase_order_lines.csv`, `weekly_inventory_demand.csv`, and `quality_incidents.csv`. Reference files include `products.csv` and `suppliers.csv`. Prepared analytical summaries include `category_spend.csv`, `supplier_scorecard.csv`, `inventory_summary.csv`, `quality_summary.csv`, `reorder_recommendations.csv`, `executive_kpis.csv`, and `data_quality_checks.csv`.
+
+# 1. Ask
+
+## Business task
+
+How can the organization improve purchasing control, supplier fulfillment, inventory availability, and product quality while managing procurement spend?
+
+## Analytical questions
+
+1. What is total received spend, and which categories account for the largest spend?
+2. Which suppliers have stronger or weaker on-time, in-full, and OTIF performance?
+3. How much inventory waste and stockout volume is recorded, and which categories are most exposed?
+4. What types of quality incidents are reported, and what estimated losses are associated with them?
+5. Which products should receive closer inventory planning attention based on ABC class and reorder point?
+
+## Success measures
+
+The supplied data supports spend, price variance, OTIF, on-time, in-full, waste units, stockout units, incident counts, estimated quality loss, and reorder-point review. These are descriptive measures; the data does not establish causal relationships or verified savings.
+
+# 2. Prepare
+
+## Load the data
+
+```{r}
+library(tidyverse)
+library(scales)
+library(lubridate)
+
+
+
+data_dir <- "data"
+
+read_project_csv <- function(file) {
+  readr::read_csv(file.path(data_dir, file), show_col_types = FALSE)
+}
+
+products <- read_project_csv("products.csv")
+suppliers <- read_project_csv("suppliers.csv")
+po <- read_project_csv("purchase_order_lines.csv")
+weekly_inventory <- read_project_csv("weekly_inventory_demand.csv")
+quality_incidents <- read_project_csv("quality_incidents.csv")
+category_spend <- read_project_csv("category_spend.csv")
+supplier_scorecard <- read_project_csv("supplier_scorecard.csv")
+inventory_summary <- read_project_csv("inventory_summary.csv")
+quality_summary <- read_project_csv("quality_summary.csv")
+reorder_recommendations <- read_project_csv("reorder_recommendations.csv")
+executive_kpis <- read_project_csv("executive_kpis.csv")
+data_quality_checks <- read_project_csv("data_quality_checks.csv")
+```
+
+## Dataset inventory
+
+```{r}
+dataset_inventory <- tibble(
+  dataset = c("products", "suppliers", "purchase_order_lines",
+              "weekly_inventory_demand", "quality_incidents",
+              "category_spend", "supplier_scorecard", "inventory_summary",
+              "quality_summary", "reorder_recommendations",
+              "executive_kpis", "data_quality_checks"),
+  rows = c(nrow(products), nrow(suppliers), nrow(po),
+           nrow(weekly_inventory), nrow(quality_incidents),
+           nrow(category_spend), nrow(supplier_scorecard),
+           nrow(inventory_summary), nrow(quality_summary),
+           nrow(reorder_recommendations), nrow(executive_kpis),
+           nrow(data_quality_checks))
+)
+dataset_inventory
+```
+
+## Understand the data
+
+The purchase-order table is at purchase-order-line level. It includes ordered and received quantities, unit price, invoice amount, delivery dates, fulfillment flags, price variance, and defective quantity. Product and supplier tables provide descriptive attributes used to group results. Weekly inventory data is at product-week level. Quality incidents record issue type, severity, estimated loss, and resolution status.
+
+# 3. Process
+
+## Check structure and missing values
+
+```{r}
+glimpse(po)
+glimpse(products)
+glimpse(weekly_inventory)
+```
+
+```{r}
+quality_audit <- function(df, name) {
+  tibble(
+    dataset = name,
+    rows = nrow(df),
+    missing_cells = sum(is.na(df)),
+    duplicate_rows = sum(duplicated(df))
+  )
+}
+
+audit_results <- bind_rows(
+  quality_audit(products, "products"),
+  quality_audit(suppliers, "suppliers"),
+  quality_audit(po, "purchase_order_lines"),
+  quality_audit(weekly_inventory, "weekly_inventory_demand"),
+  quality_audit(quality_incidents, "quality_incidents")
+)
+audit_results
+```
+
+## Validate keys and data types
+
+```{r}
+key_checks <- tibble(
+  check = c("Duplicate product IDs", "Duplicate supplier IDs",
+            "Duplicate PO line IDs", "Duplicate inventory product-week keys"),
+  issue_count = c(
+    sum(duplicated(products$product_id)),
+    sum(duplicated(suppliers$supplier_id)),
+    sum(duplicated(po$po_line_id)),
+    sum(duplicated(paste(weekly_inventory$product_id,
+                         weekly_inventory$week_start)))
+  )
+)
+key_checks
+```
+
+```{r}
+po_clean <- po %>%
+  mutate(
+    order_date = as.Date(order_date),
+    promised_delivery_date = as.Date(promised_delivery_date),
+    actual_delivery_date = as.Date(actual_delivery_date),
+    supplier_id = as.character(supplier_id),
+    product_id = as.character(product_id),
+    invoice_amount = as.numeric(invoice_amount),
+    days_late = as.numeric(days_late)
+  ) %>%
+  filter(!is.na(po_line_id), !is.na(supplier_id), !is.na(product_id))
+
+weekly_inventory_clean <- weekly_inventory %>%
+  mutate(week_start = as.Date(week_start)) %>%
+  filter(!is.na(product_id), !is.na(week_start))
+
+quality_clean <- quality_incidents %>%
+  mutate(incident_date = as.Date(incident_date)) %>%
+  filter(!is.na(incident_id))
+```
+
+## Join descriptive attributes
+
+```{r}
+po_enriched <- po_clean %>%
+  left_join(products %>% select(product_id, product_name, category,
+                                criticality, storage_type),
+            by = "product_id") %>%
+  left_join(suppliers %>% select(supplier_id, supplier_name,
+                                 region, supplier_tier, contract_status),
+            by = "supplier_id")
+
+join_check <- po_enriched %>%
+  summarise(
+    purchase_order_lines = n(),
+    missing_product_match = sum(is.na(product_name)),
+    missing_supplier_match = sum(is.na(supplier_name))
+  )
+join_check
+```
+
+**Processing note:** The workflow preserves the source transactions and creates cleaned objects for analysis. It does not silently delete unusual values or overwrite the original CSV files. Review missing join matches and key-check results before using the outputs operationally.
+
+# 4. Analyze
+
+## 4.1 Procurement spend and category price variance
+
+```{r}
+spend_by_category <- po_enriched %>%
+  group_by(category) %>%
+  summarise(
+    spend = sum(invoice_amount, na.rm = TRUE),
+    po_lines = n(),
+    mean_price_variance_pct = mean(price_variance_pct, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  arrange(desc(spend))
+
+spend_by_category
+```
+
+```{r}
+ggplot(spend_by_category, aes(x = reorder(category, spend), y = spend)) +
+  geom_col() +
+  coord_flip() +
+  scale_y_continuous(labels = dollar) +
+  labs(title = "Purchase-order spend by product category",
+       x = NULL, y = "Invoice spend") +
+  theme_minimal()
+```
+
+The prepared `category_spend.csv` also includes category-level total spend and price-variance dollars. Compare it with the transaction-derived table above; differences may arise from the definitions or aggregation used when the supplied summary was created.
+
+## 4.2 Supplier fulfillment performance
+
+```{r}
+supplier_performance <- po_enriched %>%
+  group_by(supplier_id, supplier_name, supplier_tier) %>%
+  summarise(
+    po_lines = n(),
+    spend = sum(invoice_amount, na.rm = TRUE),
+    on_time_rate = mean(on_time_flag, na.rm = TRUE),
+    in_full_rate = mean(in_full_flag, na.rm = TRUE),
+    otif_rate = mean(otif_flag, na.rm = TRUE),
+    avg_days_late = mean(days_late, na.rm = TRUE),
+    avg_defect_rate = mean(defect_rate, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  arrange(desc(otif_rate))
+
+supplier_performance
+```
+
+```{r}
+ggplot(supplier_performance,
+       aes(x = reorder(supplier_name, otif_rate), y = otif_rate)) +
+  geom_col() +
+  coord_flip() +
+  scale_y_continuous(labels = percent, limits = c(0, 1)) +
+  labs(title = "Supplier OTIF performance",
+       x = NULL, y = "OTIF rate") +
+  theme_minimal()
+```
+
+OTIF is the share of purchase-order lines that were both on time and received in full, based on the supplied `otif_flag`. Use line counts alongside rates so suppliers with different volumes are not compared without context.
+
+## 4.3 Inventory waste and stockouts
+
+```{r}
+inventory_by_category <- weekly_inventory_clean %>%
+  left_join(products %>% select(product_id, category), by = "product_id") %>%
+  group_by(category) %>%
+  summarise(
+    demand_units = sum(demand_qty, na.rm = TRUE),
+    waste_units = sum(waste_qty, na.rm = TRUE),
+    stockout_units = sum(stockout_qty, na.rm = TRUE),
+    waste_rate = waste_units / demand_units,
+    .groups = "drop"
+  ) %>%
+  arrange(desc(stockout_units))
+
+inventory_by_category
+```
+
+```{r}
+inventory_long <- inventory_by_category %>%
+  select(category, waste_units, stockout_units) %>%
+  pivot_longer(-category, names_to = "measure", values_to = "units")
+
+ggplot(inventory_long, aes(x = category, y = units, fill = measure)) +
+  geom_col(position = "dodge") +
+  coord_flip() +
+  labs(title = "Waste and stockout units by category",
+       x = NULL, y = "Units", fill = "Measure") +
+  theme_minimal()
+```
+
+## 4.4 Quality incidents and estimated loss
+
+```{r}
+quality_by_issue <- quality_clean %>%
+  group_by(issue_type, severity) %>%
+  summarise(
+    incidents = n(),
+    estimated_loss = sum(estimated_loss, na.rm = TRUE),
+    unresolved = sum(resolved_flag == 0, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  arrange(desc(estimated_loss))
+
+quality_by_issue
+```
+
+```{r}
+ggplot(quality_by_issue,
+       aes(x = reorder(issue_type, estimated_loss), y = estimated_loss)) +
+  geom_col() +
+  coord_flip() +
+  scale_y_continuous(labels = dollar) +
+  labs(title = "Estimated quality loss by issue type",
+       x = NULL, y = "Estimated loss") +
+  theme_minimal()
+```
+
+Estimated loss is the amount recorded in the source incident file. It should not be interpreted as audited financial loss without confirmation from finance or quality teams.
+
+## 4.5 ABC inventory and reorder review
+
+```{r}
+abc_summary <- reorder_recommendations %>%
+  group_by(abc_class) %>%
+  summarise(
+    products = n(),
+    annual_consumption_value = sum(annual_consumption_value, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  arrange(abc_class)
+
+abc_summary
+```
+
+```{r}
+reorder_review <- reorder_recommendations %>%
+  select(product_id, product_name, category, criticality, abc_class,
+         annual_consumption_value, avg_weekly_demand, lead_days, reorder_point,
+         suggested_safety_stock) %>%
+  arrange(factor(abc_class, levels = c("A", "B", "C")),
+          desc(annual_consumption_value))
+
+head(reorder_review, 20)
+```
+
+ABC classes and reorder points are supplied in `reorder_recommendations.csv`; this case study uses them as provided rather than recalculating the organization's underlying classification policy.
+
+## 4.6 Executive KPI snapshot
+
+```{r}
+executive_kpis %>%
+  mutate(
+    overall_otif_rate = percent(overall_otif_rate),
+    overall_on_time_rate = percent(overall_on_time_rate),
+    overall_in_full_rate = percent(overall_in_full_rate),
+    total_received_spend = dollar(total_received_spend)
+  )
+```
+
+# 5. Share
+
+## Executive summary
+
+Use the following output tables and charts in a portfolio presentation or dashboard:
+
+- Spend by category and category price variance.
+- Supplier scorecard with OTIF, on-time, in-full, and defect rate.
+- Inventory waste and stockout units by category.
+- Quality incidents and estimated loss by issue type and severity.
+- ABC product prioritization and reorder-point review.
+- Executive KPI snapshot.
+
+## Findings to validate with stakeholders
+
+The supplied executive KPI file reports total received spend of **$19,120,359.05**, an overall OTIF rate of approximately **40.0%**, an on-time rate of approximately **89.6%**, and an in-full rate of approximately **45.1%**. It also reports 53,825 waste units, approximately 35,813.4 stockout units, and 260 quality incidents.
+
+These are values in the supplied executive summary file. The rates indicate that delivery timing and complete fulfillment should be examined separately: a line can be on time but not received in full. Confirm metric definitions and reconcile summary totals to the transaction-level data before external reporting.
+
+# 6. Act
+
+## Recommended action plan
+
+1. **Supplier performance:** Review suppliers with low OTIF and/or in-full rates. Segment the review by purchase-order volume, spend, product criticality, and contract status before changing sourcing decisions.
+2. **Order completeness:** Investigate short shipments and recurring in-full failures. Establish a supplier corrective-action process and monitor in-full rate alongside OTIF.
+3. **Inventory availability:** Review high-stockout categories and products. Compare reorder points and safety stock with actual demand, lead time, and storage constraints.
+4. **Waste reduction:** Investigate categories with high waste rates. Check ordering frequency, shelf life, receiving practices, and demand variability.
+5. **Quality management:** Prioritize recurring or high-loss incident types. Track severity, unresolved incidents, supplier, product, and corrective-action closure.
+6. **Spend control:** Review categories with positive price variance and high spend. Validate contract pricing, unit-of-measure consistency, and invoice matching.
+7. **Governance:** Create a monthly procurement scorecard with documented metric definitions, data-quality checks, owners, and review dates.
+
+## Suggested 30-60-90 day implementation
+
+| Period | Focus | Deliverable |
+|---|---|---|
+| Days 1–30 | Validate data and definitions | Reconciled KPI dictionary and baseline |
+| Days 31–60 | Supplier and inventory deep dives | Supplier action list and prioritized SKU review |
+| Days 61–90 | Pilot corrective actions | Monthly scorecard and measured pilot results |
+
+## Limitations
+
+- The files are supplied as a business dataset; no external verification of the organization's records is available.
+- Some CSVs are prepared summaries. Their calculation rules may differ from calculations performed from transaction-level data.
+- The dataset does not establish why an incident, delay, shortage, or waste event occurred.
+- Recommendations are proposed actions, not claims of achieved savings or improved performance.
+
+# Reproducibility
+
+Run this project from the folder containing this `.qmd` file, with the CSV files in `data/`.
+
+Install the required R packages once:
+
+```{r}
+# Run once if needed:
+# install.packages(c("tidyverse", "scales", "lubridate"))
+```
+
+Render in RStudio using **Render**, or from the terminal:
+
+```bash
+quarto render Procurement_Case_Study_R.qmd
+```
