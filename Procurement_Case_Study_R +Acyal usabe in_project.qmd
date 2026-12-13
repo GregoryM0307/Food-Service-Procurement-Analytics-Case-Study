@@ -7,17 +7,11 @@ format:
   html:
     toc: true
     toc-depth: 3
-    # REVIEW: Headings below also have manual numbers (e.g., "# 1. Ask", "## 4.1 ...").
-    # With number-sections: true, Quarto renders double numbers like "2 1. Ask".
-    # Fix: either set number-sections: false OR remove the manual numbers from headings.
     number-sections: true
     code-fold: true
     embed-resources: true
 execute:
   echo: true
-  # REVIEW: Global warning: false can silently hide real bugs (like failed as.Date() parses
-  # or many-to-many join warnings). Keep warning: true while developing, then suppress only
-  # specific, verified warnings per chunk if needed.
   warning: false
   message: false
 ---
@@ -40,9 +34,6 @@ This case study follows the six phases of the Google Data Analytics process: **A
 
 ## Data files
 
-<!-- REVIEW: The data/ folder and these 12 CSVs are missing from the repository, so
-     `quarto render` fails immediately. Commit the CSVs (if shareable/synthetic) or add a
-     data-generation/download script plus a rendered HTML report so reviewers can see outputs. -->
 The `data/` folder contains 12 CSV files. The core transactional files are `purchase_order_lines.csv`, `weekly_inventory_demand.csv`, and `quality_incidents.csv`. Reference files include `products.csv` and `suppliers.csv`. Prepared analytical summaries include `category_spend.csv`, `supplier_scorecard.csv`, `inventory_summary.csv`, `quality_summary.csv`, `reorder_recommendations.csv`, `executive_kpis.csv`, and `data_quality_checks.csv`.
 
 # 1. Ask
@@ -70,7 +61,6 @@ The supplied data supports spend, price variance, OTIF, on-time, in-full, waste 
 ```{r}
 library(tidyverse)
 library(scales)
-# REVIEW: lubridate is already loaded by tidyverse (2.0+) and isn't called below (base as.Date() is used).
 library(lubridate)
 
 
@@ -86,10 +76,6 @@ suppliers <- read_project_csv("suppliers.csv")
 po <- read_project_csv("purchase_order_lines.csv")
 weekly_inventory <- read_project_csv("weekly_inventory_demand.csv")
 quality_incidents <- read_project_csv("quality_incidents.csv")
-# REVIEW: 5 of these 7 summary CSVs (category_spend, supplier_scorecard, inventory_summary,
-# quality_summary, data_quality_checks) are loaded here but never used anywhere in the file.
-# Either reconcile them against your transaction-derived tables (great real-world habit!)
-# or remove unused loads to avoid dead code.
 category_spend <- read_project_csv("category_spend.csv")
 supplier_scorecard <- read_project_csv("supplier_scorecard.csv")
 inventory_summary <- read_project_csv("inventory_summary.csv")
@@ -127,8 +113,6 @@ The purchase-order table is at purchase-order-line level. It includes ordered an
 ## Check structure and missing values
 
 ```{r}
-# REVIEW: Consider glimpsing suppliers and quality_incidents as well, and printing
-# data_quality_checks alongside audit_results below for a complete data-quality review.
 glimpse(po)
 glimpse(products)
 glimpse(weekly_inventory)
@@ -164,9 +148,6 @@ key_checks <- tibble(
     sum(duplicated(products$product_id)),
     sum(duplicated(suppliers$supplier_id)),
     sum(duplicated(po$po_line_id)),
-    # REVIEW: paste() can create false collisions with NAs ("NA NA") or embedded spaces.
-    # Safer tidyverse alternative: weekly_inventory %>% count(product_id, week_start) %>% filter(n > 1) %>% nrow()
-    # Also consider adding a duplicate check for quality_incidents$incident_id.
     sum(duplicated(paste(weekly_inventory$product_id,
                          weekly_inventory$week_start)))
   )
@@ -175,13 +156,6 @@ key_checks
 ```
 
 ```{r}
-# REVIEW: Good practice creating *_clean objects instead of overwriting raw data!
-# Two things to tighten up here:
-# 1) Cast product_id and supplier_id to character on products, suppliers, and
-#    weekly_inventory_clean too — otherwise left_join() will error if read_csv()
-#    parses IDs as numeric in one table and character in another.
-# 2) Log how many rows each filter() removed (raw_rows vs. clean_rows) so row drops
-#    are transparent and match your Processing note below.
 po_clean <- po %>%
   mutate(
     order_date = as.Date(order_date),
@@ -206,10 +180,6 @@ quality_clean <- quality_incidents %>%
 ## Join descriptive attributes
 
 ```{r}
-# REVIEW: Great habit adding join_check below to catch unmatched foreign keys!
-# Note that criticality, storage_type, region, and contract_status are joined here
-# but never used in Section 4 — analyzing OTIF by contract_status/region or waste by
-# storage_type/criticality would add strong business insight.
 po_enriched <- po_clean %>%
   left_join(products %>% select(product_id, product_name, category,
                                 criticality, storage_type),
@@ -239,10 +209,6 @@ spend_by_category <- po_enriched %>%
   summarise(
     spend = sum(invoice_amount, na.rm = TRUE),
     po_lines = n(),
-    # REVIEW: Analytical flaw — mean(price_variance_pct) is an UNWEIGHTED average across PO lines,
-    # so a $100 order with +20% variance outweighs a $100,000 order with 0% variance.
-    # Prefer a spend-weighted mean: weighted.mean(price_variance_pct, w = invoice_amount, na.rm = TRUE)
-    # plus total price-variance dollars. Format output tables with gt or knitr::kable().
     mean_price_variance_pct = mean(price_variance_pct, na.rm = TRUE),
     .groups = "drop"
   ) %>%
@@ -261,8 +227,6 @@ ggplot(spend_by_category, aes(x = reorder(category, spend), y = spend)) +
   theme_minimal()
 ```
 
-<!-- REVIEW: Instead of asking the reader to compare with category_spend.csv manually,
-     run a small join/diff chunk right here to reconcile transaction totals vs. the summary CSV. -->
 The prepared `category_spend.csv` also includes category-level total spend and price-variance dollars. Compare it with the transaction-derived table above; differences may arise from the definitions or aggregation used when the supplied summary was created.
 
 ## 4.2 Supplier fulfillment performance
@@ -276,11 +240,7 @@ supplier_performance <- po_enriched %>%
     on_time_rate = mean(on_time_flag, na.rm = TRUE),
     in_full_rate = mean(in_full_flag, na.rm = TRUE),
     otif_rate = mean(otif_flag, na.rm = TRUE),
-    # REVIEW: avg_days_late averages over ALL lines (including on-time/early orders where days_late <= 0).
-    # Consider also reporting mean(days_late[days_late > 0], na.rm = TRUE) for severity when late.
     avg_days_late = mean(days_late, na.rm = TRUE),
-    # REVIEW: Like price_variance_pct, mean(defect_rate) is unweighted across PO lines.
-    # Prefer volume-weighted: sum(defective_qty, na.rm = TRUE) / sum(received_qty, na.rm = TRUE).
     avg_defect_rate = mean(defect_rate, na.rm = TRUE),
     .groups = "drop"
   ) %>%
@@ -290,10 +250,6 @@ supplier_performance
 ```
 
 ```{r}
-# REVIEW: Your headline insight in Section 5 is that On-Time (~89.6%) is strong while
-# In-Full (~45.1%) is dragging down OTIF (~40.0%). Plotting On-Time vs. In-Full vs. OTIF
-# side-by-side (or a Spend vs. OTIF scatter plot sized by po_lines) would directly show
-# that story and address your own note below about comparing suppliers with different volumes.
 ggplot(supplier_performance,
        aes(x = reorder(supplier_name, otif_rate), y = otif_rate)) +
   geom_col() +
@@ -316,9 +272,6 @@ inventory_by_category <- weekly_inventory_clean %>%
     demand_units = sum(demand_qty, na.rm = TRUE),
     waste_units = sum(waste_qty, na.rm = TRUE),
     stockout_units = sum(stockout_qty, na.rm = TRUE),
-    # REVIEW: Guard against division by zero: if_else(demand_units > 0, waste_units / demand_units, NA_real_).
-    # Also add stockout_rate = if_else(demand_units > 0, stockout_units / demand_units, NA_real_)
-    # and consider a breakdown by storage_type (perishable/frozen vs. dry) and weekly trends.
     waste_rate = waste_units / demand_units,
     .groups = "drop"
   ) %>%
@@ -332,10 +285,6 @@ inventory_long <- inventory_by_category %>%
   select(category, waste_units, stockout_units) %>%
   pivot_longer(-category, names_to = "measure", values_to = "units")
 
-# REVIEW: Polish suggestions for this chart:
-# 1) Order categories by volume: reorder(category, units, FUN = sum) instead of alphabetical.
-# 2) Rename raw snake_case legend values ("Waste units", "Stockout units").
-# 3) Add scale_y_continuous(labels = comma) for readable axis numbers.
 ggplot(inventory_long, aes(x = category, y = units, fill = measure)) +
   geom_col(position = "dodge") +
   coord_flip() +
@@ -347,8 +296,6 @@ ggplot(inventory_long, aes(x = category, y = units, fill = measure)) +
 ## 4.4 Quality incidents and estimated loss
 
 ```{r}
-# REVIEW: Joining quality_clean to products and suppliers would also let you show WHICH
-# suppliers and product categories drive quality losses, plus resolution rate over time.
 quality_by_issue <- quality_clean %>%
   group_by(issue_type, severity) %>%
   summarise(
@@ -363,10 +310,6 @@ quality_by_issue
 ```
 
 ```{r}
-# REVIEW (BUG): quality_by_issue has multiple rows per issue_type (one per severity).
-# reorder() defaults to FUN = mean, while geom_col() stacks (sums) those rows in one solid color.
-# As a result, bars will NOT be ordered by total estimated_loss and severity is hidden.
-# Fix: aes(x = reorder(issue_type, estimated_loss, FUN = sum), y = estimated_loss, fill = severity)
 ggplot(quality_by_issue,
        aes(x = reorder(issue_type, estimated_loss), y = estimated_loss)) +
   geom_col() +
@@ -382,9 +325,6 @@ Estimated loss is the amount recorded in the source incident file. It should not
 ## 4.5 ABC inventory and reorder review
 
 ```{r}
-# REVIEW: Add pct_of_value = annual_consumption_value / sum(annual_consumption_value) to
-# verify the Pareto split across A/B/C classes (and visualize it). Joining reorder_recommendations
-# to weekly_inventory_clean would also highlight which Class A SKUs are actively stocking out.
 abc_summary <- reorder_recommendations %>%
   group_by(abc_class) %>%
   summarise(
@@ -426,10 +366,6 @@ executive_kpis %>%
 
 ## Executive summary
 
-<!-- REVIEW: This section currently reads like template instructions ("Use the following...").
-     Replace this checklist with a 3-5 bullet narrative summarizing the actual findings from
-     Sections 4.1-4.6 (top spend categories, worst-performing suppliers, biggest waste/stockout
-     categories, and top quality-loss drivers). -->
 Use the following output tables and charts in a portfolio presentation or dashboard:
 
 - Spend by category and category price variance.
@@ -441,11 +377,6 @@ Use the following output tables and charts in a portfolio presentation or dashbo
 
 ## Findings to validate with stakeholders
 
-<!-- REVIEW: Avoid hardcoding KPI numbers in prose — use inline R expressions like
-     `r dollar(executive_kpis$total_received_spend)` and `r percent(executive_kpis$overall_otif_rate, 0.1)`
-     so the narrative updates automatically when data changes. Also worth noting why stockout_units
-     is fractional (35,813.4) as a data-quality check, and running a code reconciliation against
-     the transaction tables rather than leaving it unverified. -->
 The supplied executive KPI file reports total received spend of **$19,120,359.05**, an overall OTIF rate of approximately **40.0%**, an on-time rate of approximately **89.6%**, and an in-full rate of approximately **45.1%**. It also reports 53,825 waste units, approximately 35,813.4 stockout units, and 260 quality incidents.
 
 These are values in the supplied executive summary file. The rates indicate that delivery timing and complete fulfillment should be examined separately: a line can be on time but not received in full. Confirm metric definitions and reconcile summary totals to the transaction-level data before external reporting.
@@ -454,9 +385,6 @@ These are values in the supplied executive summary file. The rates indicate that
 
 ## Recommended action plan
 
-<!-- REVIEW: These 7 recommendations are currently generic best practices. Tie each action to
-     the specific suppliers, categories, quality issue types, and Class A SKUs surfaced in Section 4
-     so stakeholders know exactly where to start on Day 1. -->
 1. **Supplier performance:** Review suppliers with low OTIF and/or in-full rates. Segment the review by purchase-order volume, spend, product criticality, and contract status before changing sourcing decisions.
 2. **Order completeness:** Investigate short shipments and recurring in-full failures. Establish a supplier corrective-action process and monitor in-full rate alongside OTIF.
 3. **Inventory availability:** Review high-stockout categories and products. Compare reorder points and safety stock with actual demand, lead time, and storage constraints.
@@ -493,10 +421,6 @@ Install the required R packages once:
 
 Render in RStudio using **Render**, or from the terminal:
 
-<!-- REVIEW: Filename mismatch — this command references `Procurement_Case_Study_R.qmd`,
-     but the file in the repo is named `Procurement_Case_Study_R +Acyal usabe in_project.qmd`.
-     Rename the file to `Procurement_Case_Study_R.qmd` so this command works out of the box,
-     and consider adding a `sessionInfo()` chunk for R/package version reproducibility. -->
 ```bash
 quarto render Procurement_Case_Study_R.qmd
 ```
